@@ -1,0 +1,76 @@
+[package]
+name = "crypto-module-pqc-pending"
+version = "0.1.0"
+edition = "2021"
+# crates.io 로의 실수 게시 방지 (`cargo publish` 거부).
+publish = false
+description = "비검증대상 PQC (ML-KEM-{512,768,1024}, ML-DSA-65) 격리 crate — 본 crypto-module 의 KCMVP boundary 외부. NCSC 가 PQC 를 검증대상에 등재하면 통합 예정."
+
+[lib]
+name = "crypto_module_pqc_pending"
+path = "src/lib.rs"
+
+# ============================================================================
+# Features — 모든 cross-check oracle 은 feature-gated.
+# 기본 (default = []) 빌드 / 기본 test 는 lib unit tests 만 실행.
+# Cross-check 활성화: `cargo test -p crypto-module-pqc-pending --features <name>`.
+# ============================================================================
+[features]
+default = []
+
+# liboqs (Open Quantum Safe) cross-validation. brew install liboqs cmake 필요 (macOS).
+# 9 tests (3 ML-KEM × 2 방향 + param 커버리지 메타 1 + ML-DSA × 2).
+liboqs-interop = ["dep:oqs"]
+
+# NIST ACVP 공식 test vector cross-check — primary source byte-exact 검증.
+# tests/vectors/*.json (curated subset, ~370 KB) 에서 9 keyGen + 9 encap +
+# 9 encapKeyCheck = 27 ACVP test cases 로드. JSON parser dep 필요.
+nist-acvp-vectors = ["dep:serde", "dep:serde_json"]
+
+# OpenSSL 3.4+ CLI subprocess cross-check — 외부 production binary 와 wire
+# format 일치. 시스템에 `openssl` 명령 + ML-KEM provider (3.4+) 필요.
+# 미충족 시 test 가 skip (panic 없음). Rust dep 추가 없음 (subprocess only).
+openssl-cli-interop = []
+
+# Python `cryptography` (≥ 46, 번들 OpenSSL ≥ 3.5) subprocess cross-check —
+# ML-DSA-65 + ML-KEM-768/1024. 시스템 openssl CLI 버전과 무관. Rust dep 추가 없음.
+# oracle 부재 시 SKIP 을 stderr 에 출력 (XCHECK_REQUIRE_PQC_ORACLE=1 이면 실패).
+python-oracle-interop = []
+
+# Convenience composite — 모든 oracle 동시 활성화.
+all-cross-checks = ["liboqs-interop", "nist-acvp-vectors", "openssl-cli-interop", "python-oracle-interop"]
+
+[dependencies]
+# RustCrypto pure-Rust PQC — FIPS 203/204 final 준수. ML-KEM-{512,768,1024} 모두 지원.
+ml-kem = { version = "0.3", default-features = false, features = ["zeroize"] }
+ml-dsa = { version = "0.1", default-features = false, features = ["zeroize"] }
+zeroize = { version = "1.8", features = ["derive"] }
+
+# liboqs 바인딩 — feature-gated. 미설치 환경에서도 본 crate 빌드 가능.
+oqs = { version = "0.10", default-features = false, features = ["ml_kem", "ml_dsa"], optional = true }
+
+# NIST ACVP JSON parser — feature-gated.
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
+[dev-dependencies]
+# (현재 없음 — 모든 cross-check dep 은 feature-gated optional)
+
+# ============================================================================
+# Test 등록 — 각 cross-check 파일을 required-features 와 묶어 잘못된 feature
+# 조합으로 실행 시도 시 명확한 에러 메시지.
+# ============================================================================
+[[test]]
+name = "cross_check_liboqs"
+path = "tests/cross_check_liboqs.rs"
+required-features = ["liboqs-interop"]
+
+[[test]]
+name = "cross_check_nist_acvp"
+path = "tests/cross_check_nist_acvp.rs"
+required-features = ["nist-acvp-vectors"]
+
+[[test]]
+name = "cross_check_openssl_cli"
+path = "tests/cross_check_openssl_cli.rs"
+required-features = ["openssl-cli-interop"]

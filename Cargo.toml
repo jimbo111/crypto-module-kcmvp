@@ -1,0 +1,126 @@
+[workspace]
+# 본 KCMVP 모듈 (root) + 비검증대상 PQC 격리 crate.
+# pqc-pending 은 본 crate 가 절대 의존하지 않음 → KCMVP boundary 외부.
+# NCSC 가 PQC 를 검증대상에 추가하면 의존 한 줄 추가로 통합.
+members = [".", "crypto-module-pqc-pending"]
+
+[package]
+name = "crypto-module"
+version = "0.1.0"
+edition = "2021"
+# crates.io 로의 실수 게시 방지 (`cargo publish` 거부).
+publish = false
+
+[lib]
+name = "crypto_module"
+path = "src/lib.rs"
+# rlib: 내부 테스트/러너 링크. cdylib: KCMVP §10.6 무결성 대상이 되는 배포 모듈 이미지
+# (libcrypto_module.so/.dylib) — 빌드 후 `integrity_stamp` 로 sidecar 생성.
+crate-type = ["rlib", "cdylib"]
+
+[features]
+# KCAVP 검증 도구 (.req → .rsp 러너) — 제출용 production 빌드에서는 끄고 검증 실행 시에만 활성화
+# ⚠️ 시험 도구 전용 — 이 feature 를 켠 빌드는 **검증 대상 모듈이 아니다**:
+#   - 내부 모듈 (`core`, `rng`, `kcavp`) 이 `pub` 으로 열려 원시 primitive 를 직접 호출할 수 있고,
+#   - 그 경로는 CryptoEngine 의 FSM · 자가시험(POST) 게이트를 거치지 않는다.
+# Cargo feature unification: 같은 빌드 안의 어느 crate 하나라도 이 feature 를 켜면 이 crate 를
+# 쓰는 모든 crate 에 대해 켜진다. `cargo tree -e features -i crypto-module` 로 확인할 것.
+kcavp = []
+
+# 외부 검증 모듈 cross-check — OpenSSL CLI + Python cryptography 와 byte-exact 비교.
+# `cargo test --lib --features external-xcheck`. 시스템에 openssl/python3 없으면 graceful skip.
+# 제출 빌드에는 무관 (test-only, dep 추가 없음 — subprocess only).
+external-xcheck = []
+
+# C ABI (`src/capi.rs`, `include/crypto_module.h`) — 공유 모듈(cdylib) 납품용 `cm_*` export.
+# opt-in: 기본 빌드에는 C ABI 코드도, 새 `unsafe` 도, export 심볼도 없다 (scripts/check_capi.sh 가 확인).
+# 의존성 추가 없음. 납품 빌드: `cargo build --release --locked --features capi` 후 `integrity_stamp`.
+capi = []
+
+[[bin]]
+name = "integrity_stamp"
+path = "src/bin/integrity_stamp.rs"
+required-features = ["kcavp"]
+
+[[bin]]
+name = "kcavp_runner"
+path = "src/bin/kcavp_runner.rs"
+required-features = ["kcavp"]
+
+[[bin]]
+name = "gcmvs_runner"
+path = "src/bin/gcmvs_runner.rs"
+required-features = ["kcavp"]
+
+[[bin]]
+name = "shavs_runner"
+path = "src/bin/shavs_runner.rs"
+required-features = ["kcavp"]
+
+[[bin]]
+name = "drbg_runner"
+path = "src/bin/drbg_runner.rs"
+required-features = ["kcavp"]
+
+[[bin]]
+name = "ecdh_runner"
+path = "src/bin/ecdh_runner.rs"
+required-features = ["kcavp"]
+
+[[bin]]
+name = "dh_runner"
+path = "src/bin/dh_runner.rs"
+required-features = ["kcavp"]
+
+# lea/seed/aria/hight 러너도 kcavp 인프라(crypto_module::kcavp) 의존 — feature 없이는
+# 빌드 불가. 명시적 [[bin]] + required-features 로 auto-discovery 기본값을 교정
+# (없으면 `cargo build`(feature off) 이 이 4개 bin 에서 E0433 으로 실패).
+[[bin]]
+name = "lea_runner"
+path = "src/bin/lea_runner.rs"
+required-features = ["kcavp"]
+
+[[bin]]
+name = "seed_runner"
+path = "src/bin/seed_runner.rs"
+required-features = ["kcavp"]
+
+[[bin]]
+name = "aria_runner"
+path = "src/bin/aria_runner.rs"
+required-features = ["kcavp"]
+
+[[bin]]
+name = "hight_runner"
+path = "src/bin/hight_runner.rs"
+required-features = ["kcavp"]
+
+[dependencies]
+zeroize = { version = "1.8", features = ["derive"] }
+# OS 엔트로피 수집 (getentropy/getrandom/BCryptGenRandom 플랫폼별 호출)
+getrandom = "0.2"
+# 우선순위 9 (하이브리드 키 설정) — ML-KEM-768 (FIPS 203) 의 Z_pqc 공급자.
+# NCSC "양자내성암호 하이브리드 키 설정" 검증대상 카테고리의 내부 컴포넌트.
+# 단독 API 외부 노출 절대 금지 — `src/core/ml_kem.rs` 가 `pub(crate)` 로만 wrap.
+# **독립 감사 이력 없음** (ml-kem README 가 그렇게 명시). 본 프로젝트가 NIST ACVP 벡터 ·
+# liboqs · OpenSSL oracle 로 교차검증했을 뿐이며, 감사받은 구현이라고 주장하지 않는다.
+ml-kem = { version = "0.3", default-features = false, features = ["zeroize"] }
+# ECDH P-224 (NIST FIPS 186-4) — 키설정 카테고리 ECDH P-256 옆에 P-224 추가.
+# RustCrypto pure-Rust 구현. **독립 감사 이력 없음** (p224 README 가 그렇게 명시) —
+# 본 프로젝트가 NIST CAVP 벡터 (KAS ECC CDH P-224) 로 대조했을 뿐이다. 우리 wrapper 가 from_be_bytes/coords 로
+# Full PK Validation (SP 800-56A Rev.3 §5.6.2.3.3) 강제.
+p224 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdh"] }
+# 우선순위 7d (FFDH P2048/P3072) — 산술 백엔드 (constant-time 지향, no_std).
+# 감사: upstream README 는 과거 NCC Group 감사 이력을 적되 이후 구현이 크게 달라졌다고 명시 —
+# 현재 버전에 대한 독립 감사는 주장하지 않는다. 본 프로젝트는 Python `pow()`/sympy · OpenSSL 로 교차검증.
+# 우리는 DH 알고리즘 자체를 src/core/dh.rs 에 구현; bigint 는 modular pow/inv 등 산술만 위임.
+# `BoxedUint` 사용 — 2048/3072 bit 동시 지원 (compile-time `Uint<N>` 인스턴스 회피).
+# 의존 정당성: p224 0.13 (ECDH P-224) 와 동일 패턴 — math primitive ≠ 알고리즘 외주.
+# **정확 고정(=)**: 0.7.0~0.7.8 은 upstream 에서 yank (0.7.3 = Karatsuba carry truncation 버그,
+# 0.7.6 에서 Montgomery mul / div_rem / borrowing_sub 상수시간 누출 수정). 버전을 올릴 때는
+# F0 회귀 테스트(dh_params) + FFDH 외부 교차검증을 재실행하고 `--locked` 로 빌드할 것.
+crypto-bigint = { version = "=0.7.11", default-features = false, features = ["alloc", "zeroize"] }
+
+[dev-dependencies]
+# 우선순위 6b ARIA 독립 검증용 (RustCrypto). 운영 코드에는 영향 없음 — test 전용.
+aria = "0.2"

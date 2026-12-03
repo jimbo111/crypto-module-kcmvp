@@ -1,0 +1,10 @@
+/target
+
+# macOS Finder 메타데이터 (모듈과 무관)
+.DS_Store
+
+# KCAVP/CAVP 검증 요청·응답 파일 (국가보안연구소 도구가 생성, 우리 모듈로 채워서 업로드)
+# 모듈 코드와 별개의 검증 도구 입출력 — KCMVP 모듈 경계에 포함되지 않음.
+# 위치: ./kcavp_requests/  (.req·.sam·.rsp 일체)
+/kcavp_requests/
+/kcavp_requests
