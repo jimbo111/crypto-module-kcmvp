@@ -8,6 +8,7 @@ members = [".", "crypto-module-pqc-pending"]
 name = "crypto-module"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 # crates.io 로의 실수 게시 방지 (`cargo publish` 거부).
 publish = false
 
