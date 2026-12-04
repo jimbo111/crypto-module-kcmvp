@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This repository has no licence file. All rights are reserved by the owner; nothing here grants rights to the project's own code.
+This project is licensed under the MIT License (see `LICENSE`). The notices below cover third-party work only.
 
 No third-party source code is vendored. Rust dependencies are fetched by Cargo at build time under their own licences.
 

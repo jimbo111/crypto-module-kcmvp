@@ -2,7 +2,7 @@
 
 KCMVP(국가용 암호모듈 검증) 제출을 목표로 개발 중인 Rust 암호모듈.
 
-> **상태**: KCMVP 미제출 · 미검증. 독립 제3자 감사를 받지 않았다. 라이선스가 부여되지 않았다 (모든 권리 보유).
+> **상태**: KCMVP 미제출 · 미검증. 독립 제3자 감사를 받지 않았다.
 
 ## 알고리즘
 
@@ -63,3 +63,7 @@ scripts/       기계어 검사, 교차검증
 ## 보안
 
 취약점은 [`SECURITY.md`](SECURITY.md) 의 절차로 비공개 보고한다. 의존 crate 와 참고한 외부 자료는 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+## 라이선스
+
+[MIT](LICENSE)
