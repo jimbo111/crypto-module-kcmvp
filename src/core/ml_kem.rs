@@ -9,7 +9,7 @@
 //! - `crate::Engine::ml_kem_*` 같은 외부 API 절대 금지.
 //! - `pub use` 도 `lib.rs` 에 추가 금지.
 //!
-//! 이 격리가 깨지면 KCMVP boundary 위반 → 심사 탈락 (PR #28 의 incident 참고).
+//! 이 격리가 깨지면 KCMVP boundary 위반 → 심사 탈락.
 //!
 //! ## 결정성 API 채택
 //!
