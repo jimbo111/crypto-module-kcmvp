@@ -4,7 +4,11 @@
  * The ABI exists only in builds made with the cargo feature `capi`:
  *
  *     cargo build --release --locked --features capi
- *     integrity_stamp target/release/libcrypto_module.so   (writes the .hmac sidecar)
+ *     integrity_stamp <absolute path>/libcrypto_module.so  (writes the .hmac sidecar)
+ *
+ * The integrity_stamp tool is built separately; it needs the cargo feature `kcavp`:
+ *
+ *     cargo build --release --locked --features kcavp --bin integrity_stamp --target-dir target/tools
  *
  * This header is hand-written and must match src/capi.rs exactly;
  * scripts/check_capi.sh compares it with the symbols the shared object exports.

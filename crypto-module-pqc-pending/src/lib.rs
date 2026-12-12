@@ -24,9 +24,10 @@
 pub mod ml_dsa;
 pub mod ml_kem;
 
-// Cross-check oracle 들 (liboqs / NIST ACVP / OpenSSL CLI) 은 `tests/` 디렉터리의
+// Cross-check oracle 들 (liboqs / NIST ACVP / OpenSSL CLI / Python cryptography) 은 `tests/` 디렉터리의
 // integration test 로 분리 — 각 oracle 별도 binary, feature flag 로 활성화.
 //   - `tests/cross_check_liboqs.rs`       (feature: liboqs-interop)
 //   - `tests/cross_check_nist_acvp.rs`    (feature: nist-acvp-vectors)
 //   - `tests/cross_check_openssl_cli.rs`  (feature: openssl-cli-interop)
+//   - `tests/cross_check_python_openssl.rs` (feature: python-oracle-interop)
 // 모든 oracle 활성화: `--features all-cross-checks`. 자세한 사용법은 README 참조.
