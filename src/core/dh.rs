@@ -351,8 +351,15 @@ impl DhParams {
     #[inline(never)]
     fn derive_public_inner(&self, sk: &DhPrivateKey) -> Result<DhPublicKey, &'static str> {
         let x = self.secret_exponent(&sk.x_be)?;  // 길이 검사 + 디코드, drop 시 소거
-        if ct_is_zero_secret(&x) {  // F6: 비밀 지수
+        // x must be in [1, q-1] of *this* group (the key object carries no group).
+        // Both verdicts are computed before branching, as in `import_private_key_inner`.
+        let is_zero = ct_is_zero_secret(&x);  // F6: 비밀 지수
+        let out_of_range = x.cmp(&self.q) != Ordering::Less;
+        if is_zero {
             return Err("DH_PRIV_ZERO");
+        }
+        if out_of_range {
+            return Err("DH_PRIV_OUT_OF_RANGE");
         }
 
         let g_monty = BoxedMontyForm::new(self.g.clone(), &self.monty_p);
@@ -396,8 +403,14 @@ impl DhParams {
 
         // 비밀 지수·공유비밀의 모든 중간 사본은 `Zeroizing` — 조기 반환에서도 소거된다.
         let x = self.secret_exponent(&sk.x_be)?;
-        if ct_is_zero_secret(&x) {  // F6: 비밀 지수
+        // x must be in [1, q-1] of *this* group — same check as `derive_public_inner`.
+        let is_zero = ct_is_zero_secret(&x);  // F6: 비밀 지수
+        let out_of_range = x.cmp(&self.q) != Ordering::Less;
+        if is_zero {
             return Err("DH_PRIV_ZERO");
+        }
+        if out_of_range {
+            return Err("DH_PRIV_OUT_OF_RANGE");
         }
         let peer_y = BoxedUint::from_be_slice(&peer_pk.y_be, self.p_bits)
             .map_err(|_| "DH_PEER_DECODE")?;
@@ -763,6 +776,27 @@ mod tests {
         qp1[n - 1] += 1;
         assert_eq!(err_of(params.import_private_key(&qp1)), "DH_PRIV_OUT_OF_RANGE");
         assert_eq!(err_of(params.import_private_key(&vec![0xFFu8; qlen])), "DH_PRIV_OUT_OF_RANGE");
+    }
+
+    // A `DhPrivateKey` carries no group. Used under a group other than its own (same q
+    // length) its exponent may be >= that group's q; the derivation paths must reject it
+    // like the import and wrap paths do, not exponentiate with it.
+    #[test]
+    fn derive_paths_reject_exponent_not_below_q() {
+        let (p, q, g, _, _) = nsr_p2048_q224_first_record();
+        let params = DhParams::from_components(&p, &q, &g).unwrap();
+        let mut qm1 = q.clone();
+        *qm1.last_mut().unwrap() -= 1;
+        let good = params.import_private_key(&qm1).unwrap();
+        let peer = params.derive_public(&good).unwrap();
+
+        for x in [q.clone(), vec![0xFFu8; q.len()]] {
+            let sk = DhPrivateKey { x_be: x };
+            assert_eq!(params.derive_public(&sk).err(), Some("DH_PRIV_OUT_OF_RANGE"));
+            assert_eq!(params.derive_shared(&sk, &peer).err(), Some("DH_PRIV_OUT_OF_RANGE"));
+        }
+        // x = q-1 (largest valid exponent) still works on both paths.
+        assert!(params.derive_shared(&good, &peer).is_ok());
     }
 
     /// FFDH-1 회귀 잠금 — 비밀 지수의 BoxedUint 사본은 **항상** `Zeroizing` 으로 감싸져
