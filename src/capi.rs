@@ -791,9 +791,8 @@ pub unsafe extern "C" fn cm_cipher(
 // AEAD / HIGHT-CTR
 // =============================================================================
 
-/// AES-256 키 반입 본체. `SecretKey` 는 키를 inline 으로 담아 값 이동마다 사본이 생긴다
-/// → 인라인 금지 함수에서 힙(`Arc`)으로 옮기고, 호출자가 반환 직후
-/// 이 프레임을 덮는다.
+/// AES-256 키 반입 본체. `SecretKey` 는 키를 힙에 담는다 (이동은 포인터만 옮긴다).
+/// 인라인 금지 함수로 두고 호출자가 반환 직후 이 프레임을 덮는 것은 심층 방어다.
 #[inline(never)]
 fn aes_key_import_inner(engine: &CryptoEngine, key: &[u8; 32], out: &HandleOut) -> Result<(), Fail> {
     out.set(Obj::AesKey(engine.aes256_import_key(key).map_err(svc)?))

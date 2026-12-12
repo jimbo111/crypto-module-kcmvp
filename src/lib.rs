@@ -118,10 +118,26 @@ pub enum ModuleState {
 
 /// [2] KCMVP 중요 보안 매개변수 (CSP) 격리
 /// 스코프 종료 시 ZeroizeOnDrop에 의해 메모리 즉각 소각 (컴파일러 최적화 방지)
-#[derive(Zeroize, ZeroizeOnDrop)]
+///
+/// The key is held on the heap (like the ECDH / DH key objects): moving a `SecretKey`
+/// moves a pointer, so no unwiped copy of the key is left in the previous stack slot.
 pub struct SecretKey {
-    key_material: [u8; 32], // AES-256 Key
+    key_material: Box<[u8; 32]>, // AES-256 Key
 }
+
+impl Zeroize for SecretKey {
+    fn zeroize(&mut self) {
+        self.key_material.as_mut_slice().zeroize();
+    }
+}
+
+impl Drop for SecretKey {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl ZeroizeOnDrop for SecretKey {}
 
 /// [5] 메인 엔진 컨텍스트: 멀티스레드 환경의 동시성 제어
 pub struct CryptoEngine {
@@ -800,7 +816,10 @@ impl CryptoEngine {
     /// 호출자가 넘긴 원본 `key` 버퍼의 소거는 호출자 책임.
     pub fn aes256_import_key(&self, key: &[u8; 32]) -> Result<SecretKey, &'static str> {
         self.check_service_state()?;
-        Ok(SecretKey { key_material: *key })
+        // Allocate first, then copy straight from the caller's buffer (no stack-local copy).
+        let mut key_material = Box::new([0u8; 32]);
+        key_material.copy_from_slice(key);
+        Ok(SecretKey { key_material })
     }
 
     /// 저장된 ECDH P-224 비밀키 바이트를 모듈 안으로 반입.
@@ -2348,7 +2367,7 @@ mod unit_tests {
         })
         .join();
 
-        let key = SecretKey { key_material: [0; 32] };
+        let key = SecretKey { key_material: Box::new([0; 32]) };
         // 과거에는 .unwrap() 으로 패닉했다 (Fix 3) — 지금은 ErrorCritical 래치 + Err 반환
         let result = engine.encrypt_aes_gcm(&key, &[1, 2, 3]);
         assert!(result.is_err(), "poisoned state lock: Err 반환 (패닉 금지)");
@@ -2409,7 +2428,7 @@ mod unit_tests {
         })
         .join();
 
-        let key = SecretKey { key_material: [0; 32] };
+        let key = SecretKey { key_material: Box::new([0; 32]) };
         let result = engine.encrypt_aes_gcm(&key, &[1, 2, 3]);
         assert_eq!(result, Err("DRBG_LOCK_POISONED"), "poisoned drbg lock: Err 반환 (패닉 금지)");
         assert_eq!(stored_state(&engine), ModuleState::ErrorCritical, "DRBG poisoning → ErrorCritical 래치");
@@ -2422,7 +2441,7 @@ mod unit_tests {
         // 출력 형식: 12B nonce || NB ciphertext || 16B tag
         let engine = CryptoEngine::new();
         engine.power_on().unwrap();
-        let key = SecretKey { key_material: [0x42; 32] };
+        let key = SecretKey { key_material: Box::new([0x42; 32]) };
         let pt = b"Hello, KCMVP world!";
         let out = engine.encrypt_aes_gcm(&key, pt).expect("암호화 성공");
         assert_eq!(out.len(), 12 + pt.len() + 16, "nonce+ct+tag 길이");
@@ -2436,7 +2455,7 @@ mod unit_tests {
         let engine = CryptoEngine::new();
         engine.power_on().unwrap();
         let key_bytes = [0x77u8; 32];
-        let key = SecretKey { key_material: key_bytes };
+        let key = SecretKey { key_material: Box::new(key_bytes) };
         let pt = b"end-to-end through CryptoEngine portal";
         let out = engine.encrypt_aes_gcm(&key, pt).expect("암호화 성공");
 
@@ -2455,7 +2474,7 @@ mod unit_tests {
         // 같은 키·평문이라도 nonce가 매 호출 달라야 (DRBG 출력 다름) → 출력 다름
         let engine = CryptoEngine::new();
         engine.power_on().unwrap();
-        let key = SecretKey { key_material: [0x33; 32] };
+        let key = SecretKey { key_material: Box::new([0x33; 32]) };
         let pt = b"identical plaintext twice";
         let out1 = engine.encrypt_aes_gcm(&key, pt).unwrap();
         let out2 = engine.encrypt_aes_gcm(&key, pt).unwrap();
@@ -2473,7 +2492,7 @@ mod unit_tests {
         let e2 = CryptoEngine::new();
         e2.power_on().unwrap();
 
-        let key = SecretKey { key_material: [0x5a; 32] };
+        let key = SecretKey { key_material: Box::new([0x5a; 32]) };
         let pt = b"same key, same plaintext, two fresh engines";
         let out1 = e1.encrypt_aes_gcm(&key, pt).unwrap();
         let out2 = e2.encrypt_aes_gcm(&key, pt).unwrap();
@@ -2497,7 +2516,7 @@ mod unit_tests {
             let mut d = e.drbg.lock().unwrap();
             d.state.reseed_counter = KcmvpDrbg::MAX_RESEED_LIMIT + 1;
         }
-        let key = SecretKey { key_material: [0x5a; 32] };
+        let key = SecretKey { key_material: Box::new([0x5a; 32]) };
         let out = e.encrypt_aes_gcm(&key, b"after reseed limit");
         assert!(out.is_ok(), "한계 도달 시 reseed 후 동작해야 — got {:?}", out.err());
         assert_eq!(
@@ -2940,7 +2959,7 @@ mod unit_tests {
     #[test]
     fn engine_decrypt_aes_gcm_round_trip() {
         let e = ready_engine();
-        let key = SecretKey { key_material: [0x66u8; 32] };
+        let key = SecretKey { key_material: Box::new([0x66u8; 32]) };
         let pt = b"AES-GCM round-trip via Engine portal".to_vec();
         let pkg = e.encrypt_aes_gcm(&key, &pt).unwrap();
         let dec = e.decrypt_aes_gcm(&key, &pkg).unwrap();
@@ -2950,7 +2969,7 @@ mod unit_tests {
     #[test]
     fn engine_decrypt_aes_gcm_rejects_short_pkg() {
         let e = ready_engine();
-        let key = SecretKey { key_material: [0u8; 32] };
+        let key = SecretKey { key_material: Box::new([0u8; 32]) };
         let short = vec![0u8; 27]; // < 12 + 16
         assert_eq!(e.decrypt_aes_gcm(&key, &short), Err("AES_GCM_PKG_TOO_SHORT"));
     }
@@ -2960,7 +2979,7 @@ mod unit_tests {
     fn decrypt_aes_gcm_error_codes_are_pinned_for_every_failure_case() {
         const NOT_READY: &str = "엔진이 암호 서비스 가능한 상태가 아닙니다.";
         let e = ready_engine();
-        let key = SecretKey { key_material: [0x5Au8; 32] };
+        let key = SecretKey { key_material: Box::new([0x5Au8; 32]) };
         let pt = b"pinned failure cases".to_vec();
         let pkg = e.encrypt_aes_gcm(&key, &pt).unwrap();
         assert_eq!(pkg.len(), 12 + pt.len() + 16);
@@ -2987,7 +3006,7 @@ mod unit_tests {
         assert_eq!(e.decrypt_aes_gcm(&key, &longer), Err("AES_GCM_DECRYPT_FAIL"));
 
         // 다른 키.
-        let wrong = SecretKey { key_material: [0x5Bu8; 32] };
+        let wrong = SecretKey { key_material: Box::new([0x5Bu8; 32]) };
         assert_eq!(e.decrypt_aes_gcm(&wrong, &pkg), Err("AES_GCM_DECRYPT_FAIL"));
 
         // 실패는 호출자 오류 — 모듈을 잠그지 않고 이후 복호도 정상.
@@ -3150,7 +3169,7 @@ mod unit_tests {
     fn engine_decrypt_aes_gcm_handles_min_pkg_empty_ct() {
         // 패키지 = nonce(12) || ct(0) || tag(16) = 28 byte. 빈 평문도 정상 round-trip.
         let e = ready_engine();
-        let key = SecretKey { key_material: [0x11u8; 32] };
+        let key = SecretKey { key_material: Box::new([0x11u8; 32]) };
         let pkg = e.encrypt_aes_gcm(&key, &[]).unwrap();
         assert_eq!(pkg.len(), 28, "빈 평문 GCM 패키지 = nonce+tag");
         let dec = e.decrypt_aes_gcm(&key, &pkg).unwrap();
@@ -3409,7 +3428,7 @@ mod unit_tests {
         type Svc = fn(&CryptoEngine) -> Result<Vec<u8>, &'static str>;
         let services: [(&str, Svc); 6] = [
             ("encrypt_aes_gcm", |e| {
-                let key = SecretKey { key_material: [0x42; 32] };
+                let key = SecretKey { key_material: Box::new([0x42; 32]) };
                 e.encrypt_aes_gcm(&key, b"pt")
             }),
             ("encrypt_aria_gcm_128", |e| e.encrypt_aria_gcm_128(&[0x11; 16], b"pt")),
@@ -3507,7 +3526,7 @@ mod unit_tests {
 
     #[test]
     fn drbg_reseeds_when_process_id_changes() {
-        let key = SecretKey { key_material: [0x42; 32] };
+        let key = SecretKey { key_material: Box::new([0x42; 32]) };
 
         // --- GCM nonce ---
         let mut expected_nonce = [0u8; 12];
@@ -3578,7 +3597,7 @@ mod unit_tests {
     fn not_ready_error_strings_are_stable_per_service() {
         let ready = ready_engine();
         let (sig, pk) = ready.ecdsa_p256_sign(&[0x42; 32], b"m").unwrap();
-        let key = SecretKey { key_material: [0; 32] };
+        let key = SecretKey { key_material: Box::new([0; 32]) };
 
         let off = CryptoEngine::new();
         let mut out = [0u8; 32];
@@ -3677,7 +3696,7 @@ mod unit_tests {
 
     fn service_fixtures() -> ServiceFixtures {
         let e = ready_engine();
-        let aes_key = SecretKey { key_material: [0x42; 32] };
+        let aes_key = SecretKey { key_material: Box::new([0x42; 32]) };
         let gcm_pkg = e.encrypt_aes_gcm(&aes_key, b"fixture").unwrap();
         let aria_seed_gcm_pkgs = [
             e.encrypt_aria_gcm_128(&[0x11; 16], b"fixture").unwrap(),
@@ -4021,7 +4040,7 @@ mod unit_tests {
         let setup = ready_engine();
         let dh_params = post_dh_group(&setup).unwrap();
         let (_kp, hy_pub) = setup.hybrid_kex_responder_keygen().unwrap();
-        let aes_key = SecretKey { key_material: [0x42; 32] };
+        let aes_key = SecretKey { key_material: Box::new([0x42; 32]) };
         let (wrap_sk, wrap_pk) = setup.ecdh_p256_keygen().unwrap();
 
         type Draw<'a> = Box<dyn Fn(&CryptoEngine) -> Option<&'static str> + 'a>;
@@ -4255,7 +4274,7 @@ mod unit_tests {
     /// ErrorCritical 로 들어가는 경로마다 DRBG 가 파기되어 있어야 한다.
     #[test]
     fn every_path_into_error_critical_destroys_the_drbg() {
-        let key = SecretKey { key_material: [0x42; 32] };
+        let key = SecretKey { key_material: Box::new([0x42; 32]) };
 
         // (1) DRBG 하드웨어 결함 (CRNGT) — 서비스 경로.
         let e = ready_engine();
@@ -4346,7 +4365,7 @@ mod unit_tests {
         assert_drbg_destroyed(&engine, "holder 해제 직후");
 
         // 이후 어떤 서비스도 거부되고, DRBG 는 파기된 채로 남는다.
-        let key = SecretKey { key_material: [0x42; 32] };
+        let key = SecretKey { key_material: Box::new([0x42; 32]) };
         assert!(engine.encrypt_aes_gcm(&key, b"pt").is_err());
         assert!(engine.ecdh_p256_keygen().is_err());
         assert_drbg_destroyed(&engine, "래치 후 서비스 호출");
@@ -4524,7 +4543,7 @@ mod unit_tests {
     /// PowerOff → (PowerOnSelfTest) → Idle, 모든 상태 → ErrorCritical, ErrorCritical 은 흡수 상태.
     #[test]
     fn fsm_transitions_follow_the_documented_model() {
-        let key = SecretKey { key_material: [0x24; 32] };
+        let key = SecretKey { key_material: Box::new([0x24; 32]) };
 
         // PowerOff → Idle. PowerOnSelfTest 는 power_on 이 write 락을 쥔 동안만 존재한다.
         let e = CryptoEngine::new();
@@ -4657,7 +4676,7 @@ mod unit_tests {
     #[test]
     fn wrapped_blob_has_the_documented_layout_and_never_carries_the_plaintext_key() {
         let e = ready_engine();
-        let kek = SecretKey { key_material: WRAP_TEST_KEK };
+        let kek = SecretKey { key_material: Box::new(WRAP_TEST_KEK) };
 
         // ECDH P-256 — 평문 = d (32), 결합 = Q.x ∥ Q.y.
         let (sk, pk) = e.ecdh_p256_keygen().unwrap();
@@ -4705,7 +4724,7 @@ mod unit_tests {
     #[test]
     fn authentic_blob_with_an_invalid_or_mismatched_key_is_rejected_without_latching() {
         let e = ready_engine();
-        let kek = SecretKey { key_material: WRAP_TEST_KEK };
+        let kek = SecretKey { key_material: Box::new(WRAP_TEST_KEK) };
         const P256_N: [u8; 32] = [
             0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
             0xBC, 0xE6, 0xFA, 0xAD, 0xA7, 0x17, 0x9E, 0x84, 0xF3, 0xB9, 0xCA, 0xC2, 0xFC, 0x63, 0x25, 0x51,
@@ -4803,7 +4822,7 @@ mod unit_tests {
     #[test]
     fn wrap_latches_when_the_rederived_public_key_disagrees() {
         let e = ready_engine();
-        let kek = SecretKey { key_material: WRAP_TEST_KEK };
+        let kek = SecretKey { key_material: Box::new(WRAP_TEST_KEK) };
         let (mut kp, public) = e.hybrid_kex_responder_keygen().unwrap();
         let (_other_sk, other_pk) = e.ecdh_p256_keygen().unwrap();
         kp.ecdh_pk = other_pk; // d·G 와 어긋난 Q_B (결함 주입)
@@ -4843,7 +4862,7 @@ mod unit_tests {
     #[test]
     fn wrap_private_key_rejects_a_zeroized_ecdh_key_without_panicking() {
         let e = ready_engine();
-        let kek = SecretKey { key_material: WRAP_TEST_KEK };
+        let kek = SecretKey { key_material: Box::new(WRAP_TEST_KEK) };
 
         let (mut sk, pk) = e.ecdh_p224_keygen().unwrap();
         sk.zeroize();
@@ -4854,5 +4873,20 @@ mod unit_tests {
         sk.zeroize();
         assert_eq!(e.wrap_private_key(&kek, &sk, &(), &pk), Err("ECDH_PRIV_ZERO"));
         assert_eq!(e.state().unwrap(), ModuleState::Idle);
+    }
+
+    // The AES-256 key / KEK lives on the heap: moving a `SecretKey` (out of the import
+    // `Result`, into a Box / Arc / struct) moves a pointer, not the 32 key bytes, so no
+    // unwiped copy is left in the old stack slot. An inline `[u8; 32]` field fails both checks.
+    #[test]
+    fn secret_key_material_is_heap_held_and_does_not_move_with_the_object() {
+        assert_eq!(std::mem::size_of::<SecretKey>(), std::mem::size_of::<usize>());
+
+        let e = ready_engine();
+        let key = e.aes256_import_key(&[0x5A; 32]).unwrap();
+        let before = key.key_material.as_ptr() as usize;
+        let moved = Box::new(key);
+        assert_eq!(moved.key_material.as_ptr() as usize, before);
+        assert_eq!(moved.key_material[..], [0x5A; 32]);
     }
 }
