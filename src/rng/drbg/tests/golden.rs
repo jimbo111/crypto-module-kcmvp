@@ -1204,3 +1204,21 @@ fn fault_flag_alone_blocks_generate_even_with_live_state() {
     assert_eq!(d.generate_with_auto_reseed(&mut out, &[]), Err("DRBG_FAULTED"));
     assert_eq!(out, [0xEEu8; 16]);
 }
+
+// Reseed is not Instantiate (SP 800-90A §9.2): on a never-instantiated instance
+// (Key = V = 0, reseed_counter = 0) it must fail and leave the instance uninstantiated,
+// otherwise the `DRBG_NOT_INSTANTIATED` guard in `generate` is bypassed.
+#[test]
+fn reseed_with_entropy_rejects_uninstantiated_instance() {
+    let mut d: T = Drbg::new_zeroed();
+    let mut out = [0xEEu8; 16];
+    assert_eq!(d.generate(&mut out, &[]), Err("DRBG_NOT_INSTANTIATED"));
+
+    assert_eq!(d.reseed_with_entropy(&[0x55; 32], &[]), Err("DRBG_NOT_INSTANTIATED"));
+    assert_eq!(d.peek_reseed_counter_for_test(), 0);
+    assert_eq!(d.generate(&mut out, &[]), Err("DRBG_NOT_INSTANTIATED"));
+
+    assert_eq!(d.generate_with_pr(&mut out, &[0x55; 32], &[]), Err("DRBG_NOT_INSTANTIATED"));
+    assert_eq!(d.peek_reseed_counter_for_test(), 0);
+    assert_eq!(out, [0xEEu8; 16]);
+}

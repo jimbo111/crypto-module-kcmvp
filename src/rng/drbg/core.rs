@@ -259,6 +259,11 @@ impl<B: DrbgBlockCipher> Drbg<B> {
         if self.faulted {
             return Err("DRBG_FAULTED");
         }
+        // Reseed is not Instantiate: a never-instantiated instance (Key = V = 0) stays
+        // uninstantiated, so the `reseed_counter == 0` guard in `generate` cannot be bypassed.
+        if self.state.reseed_counter == 0 {
+            return Err("DRBG_NOT_INSTANTIATED");
+        }
         let seedlen = B::KEYLEN + B::BLOCKLEN;
         // S36: 입력 합계 상한 — 아무것도 할당하기 전에, 상태를 건드리기 전에 거부.
         if !Self::df_input_len_ok(&[entropy_input.len(), addl.len()]) {
