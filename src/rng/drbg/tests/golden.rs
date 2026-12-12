@@ -5,7 +5,7 @@
 //! 동일한 hex (= 회귀 앵커).
 
 use crate::core::aes::AesKey256;
-use crate::rng::drbg::core::{increment_counter, Drbg};
+use crate::rng::drbg::core::{ct_block_eq, increment_counter, Drbg};
 use zeroize::Zeroize;
 
 type T = Drbg<AesKey256>;
@@ -1221,4 +1221,24 @@ fn reseed_with_entropy_rejects_uninstantiated_instance() {
     assert_eq!(d.generate_with_pr(&mut out, &[0x55; 32], &[]), Err("DRBG_NOT_INSTANTIATED"));
     assert_eq!(d.peek_reseed_counter_for_test(), 0);
     assert_eq!(out, [0xEEu8; 16]);
+}
+
+// The CRNGT block comparison (`ct_block_eq`) folds every byte instead of using slice `==`.
+// A timing test is not practical here; this pins the result for a difference at every
+// byte position and bit, for both block sizes in use (8 and 16), and for equal blocks.
+#[test]
+fn crngt_block_compare_detects_a_difference_at_every_position() {
+    for len in [8usize, 16] {
+        let a: Vec<u8> = (0..len as u8).map(|i| i.wrapping_mul(37) ^ 0xA5).collect();
+        assert!(ct_block_eq(&a, &a.clone()));
+        for pos in 0..len {
+            for bit in 0..8 {
+                let mut b = a.clone();
+                b[pos] ^= 1 << bit;
+                assert!(!ct_block_eq(&a, &b), "len {len} pos {pos} bit {bit}");
+            }
+        }
+    }
+    assert!(ct_block_eq(&[], &[]));
+    assert!(!ct_block_eq(&[0u8; 8], &[0u8; 16]));
 }

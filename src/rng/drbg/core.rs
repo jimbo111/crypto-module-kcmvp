@@ -28,6 +28,22 @@ pub(crate) fn increment_counter(v: &mut [u8]) {
     }
 }
 
+/// Equality of two equal-length blocks without an early exit — both CRNGT operands are
+/// DRBG output (the previous block may already be part of a caller's key). Slice `==`
+/// lowers to memcmp, whose run time depends on the length of the common prefix.
+/// Lengths are public; a length mismatch is simply "not equal".
+#[inline]
+pub(crate) fn ct_block_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for i in 0..a.len() {
+        diff |= a[i] ^ b[i];
+    }
+    core::hint::black_box(diff) == 0
+}
+
 /// DRBG 내부 상태 (CSP). Drop 시 zeroize.
 ///
 /// `Box<[u8]>` 두 개 — `key` (KEYLEN 바이트), `v` (BLOCKLEN 바이트).
@@ -514,7 +530,7 @@ impl<B: DrbgBlockCipher> Drbg<B> {
             // CRNGT: 직전 블록과 동일하면 하드웨어 결함으로 간주.
             // 실패 시 이미 채워진 out_buffer(진짜 keystream) + 처리된 addl 을 즉시 소거 —
             // "실패" 반환인데 실제 DRBG 출력이 caller 버퍼에 남는 CSP 누출 방어.
-            if new_block[..] == self.previous_block[..] {
+            if ct_block_eq(new_block, &self.previous_block) {
                 new_block.zeroize();
                 out_buffer.zeroize();
                 addl_buf.zeroize();
