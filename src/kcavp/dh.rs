@@ -183,6 +183,12 @@ pub fn parse_records_kat(content: &str, variant: DhVariant) -> Result<Vec<KatRec
     let mut cur_kta1: Option<Vec<u8>> = None;
     // 마지막 flush 이후 입력 필드가 나왔는가 — 파일 끝에서 잘린 record 검출용.
     let mut pending = false;
+    // P/Q/G seen since the last flush — a repeat inside one record is rejected
+    // (they may still carry over from an earlier record when given only once).
+    let mut seen_p = false;
+    let mut seen_q = false;
+    let mut seen_g = false;
+    let dup = |line_no: usize, name: &str| format!("line {line_no}: {name} 중복");
 
     for (idx, line) in content.lines().enumerate() {
         let line_no = idx + 1;
@@ -191,16 +197,30 @@ pub fn parse_records_kat(content: &str, variant: DhVariant) -> Result<Vec<KatRec
         if trimmed.starts_with("PLen") || trimmed.starts_with("QLen") || trimmed.starts_with('|') {
             continue;
         }
+        // A line without '=' is malformed, not ignorable: skipping the line that closes a
+        // record would merge it into the next one and silently drop a test case.
         let (k, v) = match trimmed.split_once('=') {
             Some(kv) => kv,
-            None => continue,
+            None => return Err(format!("line {line_no}: '=' 없음")),
         };
         let k = k.trim();
         match k {
-            "P" => { cur_p = Some(hex_decode(v, line_no, "P")?); pending = true; }
-            "Q" => { cur_q = Some(hex_decode(v, line_no, "Q")?); pending = true; }
-            "G" => { cur_g = Some(hex_decode(v, line_no, "G")?); pending = true; }
-            "rB" => { cur_rb = Some(hex_decode(v, line_no, "rB")?); pending = true; }
+            "P" => {
+                if seen_p { return Err(dup(line_no, "P")); }
+                cur_p = Some(hex_decode(v, line_no, "P")?); seen_p = true; pending = true;
+            }
+            "Q" => {
+                if seen_q { return Err(dup(line_no, "Q")); }
+                cur_q = Some(hex_decode(v, line_no, "Q")?); seen_q = true; pending = true;
+            }
+            "G" => {
+                if seen_g { return Err(dup(line_no, "G")); }
+                cur_g = Some(hex_decode(v, line_no, "G")?); seen_g = true; pending = true;
+            }
+            "rB" => {
+                if cur_rb.is_some() { return Err(dup(line_no, "rB")); }
+                cur_rb = Some(hex_decode(v, line_no, "rB")?); pending = true;
+            }
             "KTA1" => {
                 cur_kta1 = Some(hex_decode(v, line_no, "KTA1")?);
                 // KTA1 always last per record → flush
@@ -229,6 +249,9 @@ pub fn parse_records_kat(content: &str, variant: DhVariant) -> Result<Vec<KatRec
                 }
                 records.push(KatRecord { p, q, g, r_b, kta1 });
                 pending = false;
+                seen_p = false;
+                seen_q = false;
+                seen_g = false;
             }
             // 출력 필드 (`.sam`/`.req` 의 `KTB1 = ?`, `KAB = ?`) 는 읽지 않는다.
             "KTB1" | "KAB" => continue,
@@ -319,14 +342,22 @@ pub fn parse_records_pvt(content: &str, variant: DhVariant) -> Result<Vec<PvtRec
         let trimmed = line.trim();
         if trimmed.is_empty() { continue; }
         if trimmed.starts_with('|') { continue; }
+        // A line without '=' is malformed, not ignorable: skipping the line that closes a
+        // record would merge it into the next one and silently drop a test case.
         let (k, v) = match trimmed.split_once('=') {
             Some(kv) => kv,
-            None => continue,
+            None => return Err(format!("line {line_no}: '=' 없음")),
         };
         let k = k.trim();
         match k {
-            "P" => cur_p = Some(hex_decode(v, line_no, "P")?),
-            "Q" => cur_q = Some(hex_decode(v, line_no, "Q")?),
+            "P" => {
+                if cur_p.is_some() { return Err(format!("line {line_no}: P 중복")); }
+                cur_p = Some(hex_decode(v, line_no, "P")?);
+            }
+            "Q" => {
+                if cur_q.is_some() { return Err(format!("line {line_no}: Q 중복")); }
+                cur_q = Some(hex_decode(v, line_no, "Q")?);
+            }
             "G" => {
                 cur_g = Some(hex_decode(v, line_no, "G")?);
                 // PVT 는 record 마다 자신의 (P, Q, G) 를 시험한다 — `take()` 로 소비해
@@ -996,5 +1027,59 @@ mod tests {
                 assert_eq!(r.g, vec![tag; 256]);
             }
         }
+    }
+
+    // A record line without '=' used to be skipped. When it was the line that closes a
+    // record (KTA1 in KAT, G in PVT) the record was never flushed and the next record
+    // overwrote its fields: the file parsed "successfully" with one test case fewer.
+    #[test]
+    fn kat_parser_rejects_line_without_equals_instead_of_merging_records() {
+        let v = DhVariant::P2048Q224;
+        let broken = kat_record_text("11", true).replace("KTA1 = ", "KTA1 ");
+        let text = format!(
+            "PLen = 2048\r\nQLen = 224\r\n\r\n{}\r\n{}",
+            broken,
+            kat_record_text("22", true)
+        );
+        let err = parse_records_kat(&text, v).expect_err("malformed KTA1 line");
+        assert!(err.contains("line 8"), "{}", err);
+    }
+
+    #[test]
+    fn pvt_parser_rejects_line_without_equals_instead_of_merging_records() {
+        let v = DhVariant::P2048Q224;
+        let broken = pvt_record_text("11", true, true).replace("G = ", "G ");
+        let text = format!(
+            "|P| = 2048\r\n|Q| = 224\r\n\r\n{}\r\n{}",
+            broken,
+            pvt_record_text("22", true, true)
+        );
+        let err = parse_records_pvt(&text, v).expect_err("malformed G line");
+        assert!(err.contains("line 6"), "{}", err);
+    }
+
+    // A field given twice inside one record is a merged or corrupted record, not a
+    // value to overwrite silently.
+    #[test]
+    fn parsers_reject_a_field_repeated_within_one_record() {
+        let v = DhVariant::P2048Q224;
+        for field in ["P", "Q", "G", "rB"] {
+            let rec = kat_record_text("11", true);
+            let line = rec.lines().find(|l| l.starts_with(&format!("{field} = "))).unwrap();
+            let dup = rec.replacen(line, &format!("{line}\r\n{line}"), 1);
+            let err = parse_records_kat(&dup, v).expect_err(field);
+            assert!(err.contains("중복"), "{field}: {err}");
+        }
+        for field in ["P", "Q"] {
+            let rec = pvt_record_text("11", true, true);
+            let line = rec.lines().find(|l| l.starts_with(&format!("{field} = "))).unwrap();
+            let dup = rec.replacen(line, &format!("{line}\r\n{line}"), 1);
+            let err = parse_records_pvt(&dup, v).expect_err(field);
+            assert!(err.contains("중복"), "{field}: {err}");
+        }
+        // Domain parameters given once and reused by later KAT records stay accepted.
+        let second = format!("rB = {}\r\nKTA1 = {}\r\n", "22".repeat(28), "22".repeat(256));
+        let text = format!("{}\r\n{}", kat_record_text("11", true), second);
+        assert_eq!(parse_records_kat(&text, v).unwrap().len(), 2);
     }
 }
