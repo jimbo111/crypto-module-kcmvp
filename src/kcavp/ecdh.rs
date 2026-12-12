@@ -428,7 +428,7 @@ pub fn run_kpg_p256_batch(count: usize) -> Result<Vec<KpgOutput>, String> {
     for _ in 0..count {
         let sk = EcdhP256PrivateKey::generate_with_drbg(&mut drbg)
             .map_err(|e| format!("keygen: {e}"))?;
-        let pk = sk.public_key();
+        let pk = sk.public_key().map_err(|e| format!("public key: {e}"))?;
         out.push(KpgOutput {
             d: sk.as_be_bytes().to_vec(),
             q_x: pk.x_be().to_vec(),
@@ -447,7 +447,7 @@ pub fn run_kpg_p224_batch(count: usize) -> Result<Vec<KpgOutput>, String> {
     for _ in 0..count {
         let sk = EcdhP224PrivateKey::generate_with_drbg(&mut drbg)
             .map_err(|e| format!("keygen: {e}"))?;
-        let pk = sk.public_key();
+        let pk = sk.public_key().map_err(|e| format!("public key: {e}"))?;
         out.push(KpgOutput {
             d: sk.as_be_bytes().to_vec(),
             q_x: pk.x_be().to_vec(),
@@ -711,7 +711,7 @@ mod tests {
         // 정답: KTA1 = rA · G (A 의 public key).
         let mut r_a_arr = [0u8; 32]; r_a_arr.copy_from_slice(&r_a);
         let sk_a = EcdhP256PrivateKey::from_be_bytes(&r_a_arr).unwrap();
-        let pk_a = sk_a.public_key();
+        let pk_a = sk_a.public_key().unwrap();
         let rec = KakatRecord {
             j: 1, r_a: r_a.clone(), r_b: r_b.clone(),
             kta1_x: pk_a.x_be().to_vec(),
@@ -722,7 +722,7 @@ mod tests {
         // Mirror: KTB1 = rB · G; A 의 입장에서 KBA = rA · KTB1 = rA·rB·G — 같아야 함.
         let mut r_b_arr = [0u8; 32]; r_b_arr.copy_from_slice(&r_b);
         let sk_b = EcdhP256PrivateKey::from_be_bytes(&r_b_arr).unwrap();
-        let pk_b = sk_b.public_key();
+        let pk_b = sk_b.public_key().unwrap();
         let rec_mirror = KakatRecord {
             j: 1, r_a: r_b.clone(), r_b: r_a.clone(),
             kta1_x: pk_b.x_be().to_vec(),
@@ -742,7 +742,7 @@ mod tests {
         let r_b = hex_to_vec("02020202020202020202020202020202020202020202020202020202");
         let mut r_a_arr = [0u8; 28]; r_a_arr.copy_from_slice(&r_a);
         let sk_a = EcdhP224PrivateKey::from_be_bytes(&r_a_arr).unwrap();
-        let pk_a = sk_a.public_key();
+        let pk_a = sk_a.public_key().unwrap();
         let rec = KakatRecord {
             j: 1, r_a: r_a.clone(), r_b: r_b.clone(),
             kta1_x: pk_a.x_be().to_vec(),
@@ -752,7 +752,7 @@ mod tests {
 
         let mut r_b_arr = [0u8; 28]; r_b_arr.copy_from_slice(&r_b);
         let sk_b = EcdhP224PrivateKey::from_be_bytes(&r_b_arr).unwrap();
-        let pk_b = sk_b.public_key();
+        let pk_b = sk_b.public_key().unwrap();
         let rec_mirror = KakatRecord {
             j: 1, r_a: r_b.clone(), r_b: r_a.clone(),
             kta1_x: pk_b.x_be().to_vec(),

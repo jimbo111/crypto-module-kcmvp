@@ -318,8 +318,8 @@ fn responder_keygen_inner(
 
     // ECDH PCT (KCMVP §7.10) — Engine::ecdh_p256_keygen 와 동일 패턴.
     // d·G 두 번 도출 → 일치 확인 (HW glitch / 결정성 회귀 검출).
-    let ecdh_pk1 = ecdh_sk.public_key();
-    let ecdh_pk2 = ecdh_sk.public_key();
+    let ecdh_pk1 = ecdh_sk.public_key()?;
+    let ecdh_pk2 = ecdh_sk.public_key()?;
     if ecdh_pk1 != ecdh_pk2 {
         return Err("ECDH_PCT_FAIL");
     }
@@ -375,7 +375,7 @@ fn initiator_encapsulate_inner(
 
     // ① 클래식 — ephemeral ECDH 키쌍 + 합의.
     let our_eph_sk = EcdhP256PrivateKey::generate_with_drbg(drbg)?;
-    let our_eph_pk = our_eph_sk.public_key();
+    let our_eph_pk = our_eph_sk.public_key()?;
     let z_classic = EcdhP256::key_agreement(&our_eph_sk, &peer_pub.ecdh_pk)?;
 
     // ② 양자내성 — ML-KEM encap (peer 의 ek 로).
@@ -473,7 +473,7 @@ impl HybridResponderKeyPair {
         &self,
         out: &mut [u8; HYBRID_WRAP_PLAINTEXT_LEN],
     ) -> Result<Vec<u8>, &'static str> {
-        if self.ecdh_sk.public_key() != self.ecdh_pk {
+        if self.ecdh_sk.public_key()? != self.ecdh_pk {
             return Err("ECDH_PCT_FAIL");
         }
         let (d, seed) = out.split_at_mut(32);
@@ -510,8 +510,8 @@ pub(crate) fn responder_keypair_from_wrap_plaintext(
     let seed: &[u8; 64] = seed.try_into().map_err(|_| "HYBRID_WRAP_LEN")?;
 
     let ecdh_sk = EcdhP256PrivateKey::from_be_bytes(d)?;
-    let ecdh_pk = ecdh_sk.public_key();
-    if ecdh_pk != ecdh_sk.public_key() {
+    let ecdh_pk = ecdh_sk.public_key()?;
+    if ecdh_pk != ecdh_sk.public_key()? {
         return Err("ECDH_PCT_FAIL");
     }
     let (mlkem_dk, mlkem_ek) = ml_kem::ml_kem768_keygen_from_seed(seed)?;
@@ -682,7 +682,7 @@ mod tests {
         let mut drbg = deterministic_drbg(0x77);
         let sk_a = EcdhP256PrivateKey::generate_with_drbg(&mut drbg).unwrap();
         let sk_b = EcdhP256PrivateKey::generate_with_drbg(&mut drbg).unwrap();
-        let z_classic = EcdhP256::key_agreement(&sk_a, &sk_b.public_key()).unwrap();
+        let z_classic = EcdhP256::key_agreement(&sk_a, &sk_b.public_key().unwrap()).unwrap();
         let z_pqc = [0x33u8; 32];
 
         let k1 = derive_session_key(&z_classic, &z_pqc, b"transcript-AAAA", b"ctx").unwrap();
@@ -746,7 +746,7 @@ mod tests {
         let mut drbg = deterministic_drbg(0x78);
         let sk_a = EcdhP256PrivateKey::generate_with_drbg(&mut drbg).unwrap();
         let sk_b = EcdhP256PrivateKey::generate_with_drbg(&mut drbg).unwrap();
-        let z_classic = EcdhP256::key_agreement(&sk_a, &sk_b.public_key()).unwrap();
+        let z_classic = EcdhP256::key_agreement(&sk_a, &sk_b.public_key().unwrap()).unwrap();
         let z_pqc = [0x44u8; 32];
 
         let mut ki = [0u8; 64];
@@ -779,7 +779,7 @@ mod tests {
         let ek_bytes = ml_kem::ek_to_bytes(&pub_b.mlkem_ek);
         let ct_bytes = ml_kem::ct_to_bytes(&transport.mlkem_ct);
         let from_sk = build_transcript(
-            &kp.ecdh_sk.public_key(),
+            &kp.ecdh_sk.public_key().unwrap(),
             &ml_kem::dk_to_ek_bytes(&kp.mlkem_dk),
             &transport.ephemeral_ecdh_pk,
             &ct_bytes,
@@ -794,7 +794,7 @@ mod tests {
         assert_eq!(from_sk.len(), 2400);
 
         // 키쌍에 보관한 Q_B 는 비밀키에서 재계산한 값·배포한 값과 같다.
-        assert_eq!(kp.ecdh_pk, kp.ecdh_sk.public_key());
+        assert_eq!(kp.ecdh_pk, kp.ecdh_sk.public_key().unwrap());
         assert_eq!(kp.ecdh_pk, pub_b.ecdh_pk);
     }
 

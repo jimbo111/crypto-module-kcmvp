@@ -573,8 +573,8 @@ impl CryptoEngine {
 
             // PCT (KCMVP §7.10 권고): 생성 즉시 자기 키로 ECDSA-style sanity check 대신
             // d·G == public_key().{x,y} 를 두 번 도출해 일치 확인 (결정성 검증).
-            let pk1 = sk.public_key();
-            let pk2 = sk.public_key();
+            let pk1 = sk.public_key()?;
+            let pk2 = sk.public_key()?;
             if pk1 != pk2 {
                 engine.enter_error_critical();
                 return Err("ECDH_KEYGEN_PCT_FAIL");
@@ -628,8 +628,8 @@ impl CryptoEngine {
             drop(drbg_lock);
 
             // PCT (KCMVP §7.10) — d·G 두 번 도출 비교.
-            let pk1 = sk.public_key();
-            let pk2 = sk.public_key();
+            let pk1 = sk.public_key()?;
+            let pk2 = sk.public_key()?;
             if pk1 != pk2 {
                 engine.enter_error_critical();
                 return Err("ECDH_P224_KEYGEN_PCT_FAIL");
@@ -1782,8 +1782,8 @@ impl private_key_wrap_seal::Sealed for EcdhP256PrivateKey {
         _: private_key_wrap_seal::Token,
     ) -> Result<Vec<u8>, &'static str> {
         // Q = d·G 를 두 번 도출 — 한 번의 결함이 복원 불가능한 블롭을 만들지 않게.
-        let pk = self.public_key();
-        if pk != self.public_key() || secret_out.len() != 32 {
+        let pk = self.public_key()?;
+        if pk != self.public_key()? || secret_out.len() != 32 {
             return Err(KEY_WRAP_PCT_FAIL);
         }
         secret_out.copy_from_slice(self.wrap_plaintext());
@@ -1798,8 +1798,8 @@ impl private_key_wrap_seal::Sealed for EcdhP256PrivateKey {
         // 참조 변환 — d 의 스택 사본을 만들지 않는다. 범위 검사는 기존 반입 경로 그대로.
         let d: &[u8; 32] = secret.try_into().map_err(|_| KEY_WRAP_INVALID_KEY)?;
         let sk = EcdhP256PrivateKey::from_be_bytes(d).map_err(|_| KEY_WRAP_INVALID_KEY)?;
-        let pk = sk.public_key();
-        if pk != sk.public_key() {
+        let pk = sk.public_key()?;
+        if pk != sk.public_key()? {
             return Err(KEY_WRAP_PCT_FAIL);
         }
         let binding = Self::public_binding(domain, &pk)?;
@@ -1830,8 +1830,8 @@ impl private_key_wrap_seal::Sealed for EcdhP224PrivateKey {
         secret_out: &mut [u8],
         _: private_key_wrap_seal::Token,
     ) -> Result<Vec<u8>, &'static str> {
-        let pk = self.public_key();
-        if pk != self.public_key() || secret_out.len() != 28 {
+        let pk = self.public_key()?;
+        if pk != self.public_key()? || secret_out.len() != 28 {
             return Err(KEY_WRAP_PCT_FAIL);
         }
         secret_out.copy_from_slice(self.wrap_plaintext());
@@ -1845,8 +1845,8 @@ impl private_key_wrap_seal::Sealed for EcdhP224PrivateKey {
     ) -> Result<(Self, Vec<u8>), &'static str> {
         let d: &[u8; 28] = secret.try_into().map_err(|_| KEY_WRAP_INVALID_KEY)?;
         let sk = EcdhP224PrivateKey::from_be_bytes(d).map_err(|_| KEY_WRAP_INVALID_KEY)?;
-        let pk = sk.public_key();
-        if pk != sk.public_key() {
+        let pk = sk.public_key()?;
+        if pk != sk.public_key()? {
             return Err(KEY_WRAP_PCT_FAIL);
         }
         let binding = Self::public_binding(domain, &pk)?;
@@ -3233,7 +3233,7 @@ mod unit_tests {
         let e = CryptoEngine::new();
         let d = [0x01u8; 32];
         let sk = EcdhP256PrivateKey::from_be_bytes(&d).unwrap();
-        let pk = sk.public_key();
+        let pk = sk.public_key().unwrap();
         assert!(e.ecdh_p256_agree(&sk, &pk).is_err(), "PowerOff 상태에서 ECDH agree 거부");
     }
 
@@ -3533,7 +3533,7 @@ mod unit_tests {
         // --- ECDH keygen ---
         let expected_pk = EcdhP256PrivateKey::generate_with_drbg(&mut probe_drbg_with_fixed_seed())
             .unwrap()
-            .public_key();
+            .public_key().unwrap();
 
         let control = ready_engine_with_fixed_drbg_seed();
         let (_sk, pk) = control.ecdh_p256_keygen().unwrap();
@@ -4835,5 +4835,24 @@ mod unit_tests {
         assert_eq!(seal.matches("enter_error_critical()").count(), 1, "DRBG 결함 → 래치");
         assert!(!unwrap.contains("lock_drbg") && !open.contains("lock_drbg"), "unwrap 은 DRBG 미사용");
         assert!(!open.contains("enter_error_critical"), "형식·인증 실패는 래치 없음");
+    }
+
+    // A caller can zeroize a private key object (public `Zeroize` impl) and still pass it
+    // to the engine. Deriving its public key must fail cleanly: no panic, no off-curve
+    // (0, 0) public key, and no ErrorCritical latch (caller error, not a module fault).
+    #[test]
+    fn wrap_private_key_rejects_a_zeroized_ecdh_key_without_panicking() {
+        let e = ready_engine();
+        let kek = SecretKey { key_material: WRAP_TEST_KEK };
+
+        let (mut sk, pk) = e.ecdh_p224_keygen().unwrap();
+        sk.zeroize();
+        assert_eq!(e.wrap_private_key(&kek, &sk, &(), &pk), Err("ECDH_P224_PRIV_OUT_OF_RANGE"));
+        assert_eq!(e.state().unwrap(), ModuleState::Idle);
+
+        let (mut sk, pk) = e.ecdh_p256_keygen().unwrap();
+        sk.zeroize();
+        assert_eq!(e.wrap_private_key(&kek, &sk, &(), &pk), Err("ECDH_PRIV_ZERO"));
+        assert_eq!(e.state().unwrap(), ModuleState::Idle);
     }
 }

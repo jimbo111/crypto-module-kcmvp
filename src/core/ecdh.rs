@@ -144,7 +144,10 @@ impl EcdhP256PrivateKey {
     /// Q = d·G — P-256 generator 와 자기 스칼라의 곱.
     /// **F1 — `pub(crate)`** (외부는 `CryptoEngine::ecdh_p256_keygen`).
     #[inline(never)]
-    pub(crate) fn public_key(&self) -> EcdhP256PublicKey {
+    ///
+    /// A key object zeroized by its owner (d = 0) is rejected with `ECDH_PRIV_ZERO` —
+    /// d = 0 would give the identity, whose affine form (0, 0) is not a valid public key.
+    pub(crate) fn public_key(&self) -> Result<EcdhP256PublicKey, &'static str> {
         let out = self.public_key_inner();
         scrub_dead_stack(); // 본문 프레임(spill 슬롯 포함)을 덮는다. 반환값 Q 는 공개값.
         out
@@ -152,19 +155,22 @@ impl EcdhP256PrivateKey {
 
     /// `public_key` 본문. `#[inline(never)]` — `from_be_bytes_inner` 와 같은 이유.
     #[inline(never)]
-    fn public_key_inner(&self) -> EcdhP256PublicKey {
-        let mut d_sc = sc_from_bytes_be_strict(&self.d_be)
-            .expect("d_be 는 from_be_bytes 검증 통과");
+    fn public_key_inner(&self) -> Result<EcdhP256PublicKey, &'static str> {
+        let mut d_sc = sc_from_bytes_be_strict(&self.d_be).ok_or("ECDH_PRIV_OUT_OF_RANGE")?;
+        if sc_is_zero(&d_sc) {
+            d_sc.zeroize();
+            return Err("ECDH_PRIV_ZERO");
+        }
         let mut q_jac = scalar_mul(&d_sc, &JacPoint::generator());
         d_sc.zeroize(); // F4: 비밀 스칼라 사본 소거
         let q = q_jac.to_affine();
         // d·G 의 Jacobian Z 는 공개 Q 와 결합하면 d 의 비트를 흘린다 (ECDSA
         // `from_private_inner` 와 같은 이유) — 임시값으로 두지 않고 이름을 붙여 소거.
         q_jac.zeroize_coords();
-        EcdhP256PublicKey {
+        Ok(EcdhP256PublicKey {
             x_be: fe_to_bytes_be(&q.x()),
             y_be: fe_to_bytes_be(&q.y()),
-        }
+        })
     }
 
     /// DRBG 로 ECDH 비밀키 생성 — reject sampling (d ∈ [1, n-1]).
@@ -316,12 +322,12 @@ mod tests {
         let mut d = [0u8; 32];
         d[31] = 7;
         let sk = EcdhP256PrivateKey::from_be_bytes(&d).unwrap();
-        let pk = sk.public_key();
+        let pk = sk.public_key().unwrap();
         let before = sk.heap_addr();
         let moved = Box::new((sk, 0u8)).0;
         assert_eq!(before, moved.heap_addr());
         assert_eq!(moved.as_be_bytes(), &d);
-        assert_eq!(moved.public_key(), pk);
+        assert_eq!(moved.public_key().unwrap(), pk);
         let z1 = EcdhP256::key_agreement(&moved, &pk).unwrap();
         let again = EcdhP256PrivateKey::from_be_bytes(&d).unwrap();
         let z2 = EcdhP256::key_agreement(&again, &pk).unwrap();
@@ -335,7 +341,7 @@ mod tests {
         let mut d = [0u8; 32];
         d[31] = 7;
         let sk = EcdhP256PrivateKey::from_be_bytes(&d).unwrap();
-        let pk = sk.public_key();
+        let pk = sk.public_key().unwrap();
         let z = EcdhP256::key_agreement(&sk, &pk).unwrap();
         let expect = *z.as_bytes();
         assert_ne!(expect, [0u8; 32]);
@@ -351,7 +357,7 @@ mod tests {
     #[test]
     fn shared_secret_zeroize_wipes_heap_in_place() {
         let sk = EcdhP256PrivateKey::from_be_bytes(&[0x11u8; 32]).unwrap();
-        let mut z = EcdhP256::key_agreement(&sk, &sk.public_key()).unwrap();
+        let mut z = EcdhP256::key_agreement(&sk, &sk.public_key().unwrap()).unwrap();
         let before = z.heap_addr();
         z.zeroize();
         assert_eq!(z.heap_addr(), before);
@@ -397,7 +403,7 @@ mod tests {
         // d = RFC 6979 §A.2.5 P-256 비밀키 — ECDSA KAT 와 동일 → 산술 의존성 검증.
         let d = hex32("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721");
         let sk = EcdhP256PrivateKey::from_be_bytes(&d).unwrap();
-        let g = sk.public_key(); // Q = d·G
+        let g = sk.public_key().unwrap(); // Q = d·G
         // Q 를 peer 로 → d·Q = d²·G — 양쪽 모두 d 를 알면 같은 결과여야.
         let peer_pk = EcdhP256PublicKey::from_be_coords(&g.x_be(), &g.y_be()).unwrap();
         let z1 = EcdhP256::key_agreement(&sk, &peer_pk).unwrap();
@@ -416,8 +422,8 @@ mod tests {
 
         let sk_a = EcdhP256PrivateKey::from_be_bytes(&d_a).unwrap();
         let sk_b = EcdhP256PrivateKey::from_be_bytes(&d_b).unwrap();
-        let pk_a = sk_a.public_key();
-        let pk_b = sk_b.public_key();
+        let pk_a = sk_a.public_key().unwrap();
+        let pk_b = sk_b.public_key().unwrap();
 
         let z_ab = EcdhP256::key_agreement(&sk_a, &pk_b).unwrap();
         let z_ba = EcdhP256::key_agreement(&sk_b, &pk_a).unwrap();
@@ -440,7 +446,7 @@ mod tests {
     fn zeroized_private_key_yields_err_not_panic() {
         let d = hex32("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721");
         let mut sk = EcdhP256PrivateKey::from_be_bytes(&d).unwrap();
-        let pk = sk.public_key();
+        let pk = sk.public_key().unwrap();
         sk.zeroize();
         assert_eq!(
             EcdhP256::key_agreement(&sk, &pk).err(),
@@ -512,7 +518,7 @@ mod tests {
         let sk = EcdhP256PrivateKey::from_be_bytes(&hex32(
             "0000000000000000000000000000000000000000000000000000000000000001",
         )).unwrap();
-        let g = sk.public_key(); // d=1 → Q = G
+        let g = sk.public_key().unwrap(); // d=1 → Q = G
         // Q = G 가 검증 통과해야.
         let _g2 = EcdhP256PublicKey::from_be_coords(&g.x_be(), &g.y_be()).unwrap();
     }
@@ -543,14 +549,14 @@ mod tests {
         e.power_on().expect("power_on");
         let (sk_a, pk_a) = e.ecdh_p256_keygen().expect("keygen A");
         let (sk_b, pk_b) = e.ecdh_p256_keygen().expect("keygen B");
-        assert_eq!(sk_a.public_key(), pk_a);
+        assert_eq!(sk_a.public_key().unwrap(), pk_a);
         assert_ne!(sk_a.as_be_bytes(), &[0u8; 32]);
         let z_ab = e.ecdh_p256_agree(&sk_a, &pk_b).expect("agree A");
         let z_ba = e.ecdh_p256_agree(&sk_b, &pk_a).expect("agree B");
         assert_eq!(z_ab.as_bytes(), z_ba.as_bytes());
         // import 경로도 같은 키를 돌려준다.
         let sk_a2 = e.ecdh_p256_import_private_key(sk_a.as_be_bytes()).expect("import");
-        assert_eq!(sk_a2.public_key(), pk_a);
+        assert_eq!(sk_a2.public_key().unwrap(), pk_a);
     }
 
     fn hex32(s: &str) -> [u8; 32] {

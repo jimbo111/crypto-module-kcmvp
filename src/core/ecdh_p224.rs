@@ -135,7 +135,10 @@ impl EcdhP224PrivateKey {
     /// Q = d·G — P-224 generator 와 자기 스칼라의 곱.
     /// **F1 — `pub(crate)`** (외부는 `CryptoEngine::ecdh_p224_keygen`).
     #[inline(never)]
-    pub(crate) fn public_key(&self) -> EcdhP224PublicKey {
+    ///
+    /// A key object zeroized by its owner (d = 0) is rejected with
+    /// `ECDH_P224_PRIV_OUT_OF_RANGE` — the same code `key_agreement` returns for it.
+    pub(crate) fn public_key(&self) -> Result<EcdhP224PublicKey, &'static str> {
         let out = self.public_key_inner();
         // 본문과 upstream `from_secret_scalar` (d·G 의 projective 좌표·Z⁻¹) 프레임을 덮는다.
         scrub_dead_stack();
@@ -144,10 +147,13 @@ impl EcdhP224PrivateKey {
 
     /// `public_key` 본문. `#[inline(never)]` — `from_be_bytes_inner` 와 같은 이유.
     #[inline(never)]
-    fn public_key_inner(&self) -> EcdhP224PublicKey {
+    fn public_key_inner(&self) -> Result<EcdhP224PublicKey, &'static str> {
         // S-8: 파싱 결과를 `Result` 째로 들고 제자리에서 쓰고 소거한다 (`key_agreement` 주석 참조).
         let mut parsed = NonZeroScalar::try_from(&self.d_be[..]);
-        let nz = parsed.as_mut().expect("d_be 는 from_be_bytes 검증 통과");
+        let nz = match parsed.as_mut() {
+            Ok(nz) => nz,
+            Err(_) => return Err("ECDH_P224_PRIV_OUT_OF_RANGE"),
+        };
         let pk = PublicKey::from_secret_scalar(nz);
         nz.zeroize();
         let pt = pk.as_affine().to_encoded_point(false);
@@ -157,7 +163,7 @@ impl EcdhP224PrivateKey {
         let mut y_be = [0u8; 28];
         x_be.copy_from_slice(x);
         y_be.copy_from_slice(y);
-        EcdhP224PublicKey { x_be, y_be }
+        Ok(EcdhP224PublicKey { x_be, y_be })
     }
 
     /// DRBG 로 ECDH 비밀키 생성 — reject sampling (d ∈ [1, n-1]).
@@ -363,12 +369,12 @@ mod tests {
         let mut d = [0u8; 28];
         d[27] = 7;
         let sk = EcdhP224PrivateKey::from_be_bytes(&d).unwrap();
-        let pk = sk.public_key();
+        let pk = sk.public_key().unwrap();
         let before = sk.heap_addr();
         let moved = Box::new((sk, 0u8)).0;
         assert_eq!(before, moved.heap_addr());
         assert_eq!(moved.as_be_bytes(), &d);
-        assert_eq!(moved.public_key(), pk);
+        assert_eq!(moved.public_key().unwrap(), pk);
         let z1 = EcdhP224::key_agreement(&moved, &pk).unwrap();
         let again = EcdhP224PrivateKey::from_be_bytes(&d).unwrap();
         let z2 = EcdhP224::key_agreement(&again, &pk).unwrap();
@@ -382,7 +388,7 @@ mod tests {
         let mut d = [0u8; 28];
         d[27] = 7;
         let sk = EcdhP224PrivateKey::from_be_bytes(&d).unwrap();
-        let pk = sk.public_key();
+        let pk = sk.public_key().unwrap();
         let z = EcdhP224::key_agreement(&sk, &pk).unwrap();
         let expect = *z.as_bytes();
         assert_ne!(expect, [0u8; 28]);
@@ -398,7 +404,7 @@ mod tests {
     #[test]
     fn shared_secret_zeroize_wipes_heap_in_place() {
         let sk = EcdhP224PrivateKey::from_be_bytes(&[0x11u8; 28]).unwrap();
-        let mut z = EcdhP224::key_agreement(&sk, &sk.public_key()).unwrap();
+        let mut z = EcdhP224::key_agreement(&sk, &sk.public_key().unwrap()).unwrap();
         let before = z.heap_addr();
         z.zeroize();
         assert_eq!(z.heap_addr(), before);
@@ -458,8 +464,8 @@ mod tests {
         let d_b = hex28("55555555555555555555555555555555555555555555555555555555");
         let sk_a = EcdhP224PrivateKey::from_be_bytes(&d_a).unwrap();
         let sk_b = EcdhP224PrivateKey::from_be_bytes(&d_b).unwrap();
-        let pk_a = sk_a.public_key();
-        let pk_b = sk_b.public_key();
+        let pk_a = sk_a.public_key().unwrap();
+        let pk_b = sk_b.public_key().unwrap();
         let z_ab = EcdhP224::key_agreement(&sk_a, &pk_b).unwrap();
         let z_ba = EcdhP224::key_agreement(&sk_b, &pk_a).unwrap();
         assert_eq!(z_ab.as_bytes(), z_ba.as_bytes(), "양방향 합의 일치");
@@ -545,7 +551,7 @@ mod tests {
         let z = EcdhP224::key_agreement(&sk, &g).unwrap();
         assert_eq!(z.as_bytes(), &hex28(G_X_HEX), "(n-1)·G 의 x 는 G.x");
 
-        let pk = sk.public_key();
+        let pk = sk.public_key().unwrap();
         assert_eq!(pk.x_be(), hex28(G_X_HEX));
         // p − G.y
         assert_eq!(
@@ -560,7 +566,7 @@ mod tests {
     fn zeroized_private_key_yields_err_not_panic() {
         let d = hex28("0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF01234567");
         let mut sk = EcdhP224PrivateKey::from_be_bytes(&d).unwrap();
-        let pk = sk.public_key();
+        let pk = sk.public_key().unwrap();
         sk.zeroize();
         assert_eq!(
             EcdhP224::key_agreement(&sk, &pk).err(),
@@ -595,8 +601,8 @@ mod tests {
         let mut drbg: Drbg<AesKey256> = Drbg::new_zeroed();
         drbg.instantiate_with_entropy(&[0x42u8; 48], &[], &[], true).unwrap();
         let sk = EcdhP224PrivateKey::generate_with_drbg(&mut drbg).unwrap();
-        let pk1 = sk.public_key();
-        let pk2 = sk.public_key();
+        let pk1 = sk.public_key().unwrap();
+        let pk2 = sk.public_key().unwrap();
         assert_eq!(pk1, pk2, "결정성");
     }
 
@@ -606,7 +612,7 @@ mod tests {
     fn z_nonzero_sanity() {
         let d = hex28("0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF01234567");
         let sk = EcdhP224PrivateKey::from_be_bytes(&d).unwrap();
-        let pk = sk.public_key();
+        let pk = sk.public_key().unwrap();
         let z = EcdhP224::key_agreement(&sk, &pk).unwrap();
         assert!(z.as_bytes().iter().any(|&b| b != 0), "Z 가 모두 0 이면 산술 회귀");
     }
@@ -619,14 +625,14 @@ mod tests {
         e.power_on().expect("power_on");
         let (sk_a, pk_a) = e.ecdh_p224_keygen().expect("keygen A");
         let (sk_b, pk_b) = e.ecdh_p224_keygen().expect("keygen B");
-        assert_eq!(sk_a.public_key(), pk_a);
+        assert_eq!(sk_a.public_key().unwrap(), pk_a);
         assert_ne!(sk_a.as_be_bytes(), &[0u8; 28]);
         let z_ab = e.ecdh_p224_agree(&sk_a, &pk_b).expect("agree A");
         let z_ba = e.ecdh_p224_agree(&sk_b, &pk_a).expect("agree B");
         assert_eq!(z_ab.as_bytes(), z_ba.as_bytes());
         // import 경로도 같은 키를 돌려주고, 오류 문자열은 그대로다.
         let sk_a2 = e.ecdh_p224_import_private_key(sk_a.as_be_bytes()).expect("import");
-        assert_eq!(sk_a2.public_key(), pk_a);
+        assert_eq!(sk_a2.public_key().unwrap(), pk_a);
         assert_eq!(
             e.ecdh_p224_import_private_key(&[0u8; 28]).err(),
             Some("ECDH_P224_PRIV_OUT_OF_RANGE")

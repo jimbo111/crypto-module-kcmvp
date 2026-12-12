@@ -921,8 +921,8 @@ fn ecdh_kat() -> Result<(), &'static str> {
     let d_b = [0x02u8; 32];
     let sk_a = EcdhP256PrivateKey::from_be_bytes(&d_a).map_err(|_| "KAT_ECDH_PCT_SETUP_A")?;
     let sk_b = EcdhP256PrivateKey::from_be_bytes(&d_b).map_err(|_| "KAT_ECDH_PCT_SETUP_B")?;
-    let pk_a = sk_a.public_key();
-    let pk_b = sk_b.public_key();
+    let pk_a = sk_a.public_key()?;
+    let pk_b = sk_b.public_key()?;
     let z_ab = EcdhP256::key_agreement(&sk_a, &pk_b).map_err(|_| "KAT_ECDH_PCT_AB_FAIL")?;
     let z_ba = EcdhP256::key_agreement(&sk_b, &pk_a).map_err(|_| "KAT_ECDH_PCT_BA_FAIL")?;
     if z_ab.as_bytes() != z_ba.as_bytes() {
@@ -968,8 +968,8 @@ fn ecdh_p224_kat() -> Result<(), &'static str> {
     let d_b = [0x02u8; 28];
     let sk_a = EcdhP224PrivateKey::from_be_bytes(&d_a).map_err(|_| "KAT_ECDH_P224_PCT_SETUP_A")?;
     let sk_b = EcdhP224PrivateKey::from_be_bytes(&d_b).map_err(|_| "KAT_ECDH_P224_PCT_SETUP_B")?;
-    let pk_a = sk_a.public_key();
-    let pk_b = sk_b.public_key();
+    let pk_a = sk_a.public_key()?;
+    let pk_b = sk_b.public_key()?;
     let z_ab = EcdhP224::key_agreement(&sk_a, &pk_b).map_err(|_| "KAT_ECDH_P224_PCT_AB_FAIL")?;
     let z_ba = EcdhP224::key_agreement(&sk_b, &pk_a).map_err(|_| "KAT_ECDH_P224_PCT_BA_FAIL")?;
     if z_ab.as_bytes() != z_ba.as_bytes() {
