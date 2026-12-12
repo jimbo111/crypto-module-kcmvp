@@ -217,6 +217,10 @@ impl<B: DrbgBlockCipher> Drbg<B> {
             if personalization.len() > seedlen {
                 return Err("NO_DF_PERSONALIZATION_TOO_LONG");
             }
+            // no-DF Instantiate takes no nonce. Reject one instead of dropping it silently.
+            if !nonce.is_empty() {
+                return Err("NO_DF_NONCE_NOT_SUPPORTED");
+            }
         }
         // S36: seed material 합계 상한 — 역시 상태 파기 전에 검사 (no-DF 고유 오류 뒤에 두어
         // 기존 오류 우선순위 유지).
@@ -253,8 +257,7 @@ impl<B: DrbgBlockCipher> Drbg<B> {
             for i in 0..personalization.len() {
                 seed[i] ^= personalization[i];
             }
-            // nonce 는 no-DF 모드에서 사용하지 않음 (KCAVP `.req` 도 NonceLen=0)
-            let _ = nonce;
+            // nonce 는 no-DF 모드에서 사용하지 않음 (KCAVP `.req` 도 NonceLen=0) — 비어 있음은 위에서 선검증됨.
         }
 
         self.ctr_drbg_update(&seed);

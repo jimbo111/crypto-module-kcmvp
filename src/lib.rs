@@ -4087,7 +4087,7 @@ mod unit_tests {
     #[test]
     fn drbg_error_codes_are_all_classified_for_latching() {
         // 결함이 아닌 코드: 정상 신호 / 호출자 입력 오류 (KCAVP 결정적 경로 포함).
-        const NON_FATAL: [&str; 6] = [
+        const NON_FATAL: [&str; 7] = [
             "RESEED_REQUIRED",
             // DF 모드 엔트로피 입력이 보안 강도보다 짧음 — 상태 변경 전 거부되는 호출자 입력 오류.
             "DRBG_ENTROPY_TOO_SHORT",
@@ -4096,6 +4096,8 @@ mod unit_tests {
             "DRBG_INPUT_TOO_LONG",
             "NO_DF_ENTROPY_LEN_MISMATCH",
             "NO_DF_PERSONALIZATION_TOO_LONG",
+            // no-DF instantiate given a nonce it cannot use — caller input error, state untouched.
+            "NO_DF_NONCE_NOT_SUPPORTED",
         ];
         const FATAL: [&str; 6] = [
             "CRITICAL_RNG_FAILURE_CRNGT",

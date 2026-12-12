@@ -1242,3 +1242,18 @@ fn crngt_block_compare_detects_a_difference_at_every_position() {
     assert!(ct_block_eq(&[], &[]));
     assert!(!ct_block_eq(&[0u8; 8], &[0u8; 16]));
 }
+
+// no-DF Instantiate has no nonce input (SP 800-90A §10.2.1.3.1). A non-empty nonce used
+// to be accepted and dropped, so two callers with different nonces got the same stream.
+#[test]
+fn no_df_instantiate_rejects_a_nonce_it_would_ignore() {
+    let mut d: Drbg<crate::core::aes::AesKey128> = Drbg::new_zeroed();
+    assert_eq!(
+        d.instantiate_with_entropy(&[0x11; 32], &[0x01], &[], false),
+        Err("NO_DF_NONCE_NOT_SUPPORTED")
+    );
+    // Rejected before any state change: still uninstantiated.
+    assert_eq!(d.peek_reseed_counter_for_test(), 0);
+    // Empty nonce (the only form the no-DF vectors use) is unchanged.
+    d.instantiate_with_entropy(&[0x11; 32], &[], &[], false).unwrap();
+}
