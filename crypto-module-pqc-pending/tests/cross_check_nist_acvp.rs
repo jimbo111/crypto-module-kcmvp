@@ -196,6 +196,54 @@ fn nist_acvp_encap_byte_exact() {
 #[ignore = "wrapper 가 expanded-dk import 미지원 — encap k 일치로 decap correctness 간접 검증"]
 fn nist_acvp_decap_skipped_by_design() {}
 
+/// decapsulation: 3 param x 3 tests = 9 (dk + c -> k), 7 of them "modified ciphertext",
+/// i.e. the implicit-rejection branch K-bar = J(z || c) that encapsulation vectors never
+/// reach. The wrapper has no expanded-dk import, so this runs the **upstream** primitive
+/// the wrapper delegates to (`DecapsulationKey::from_expanded`, test-only use of a
+/// deprecated constructor) and pins its output to the NIST values.
+#[test]
+#[allow(deprecated)]
+fn nist_acvp_decapsulation_upstream_byte_exact() {
+    use ml_kem::{kem::Decapsulate, Ciphertext, DecapsulationKey, MlKem1024, MlKem512, MlKem768};
+
+    macro_rules! decap {
+        ($p:ty, $dk:expr, $c:expr) => {{
+            let dk = DecapsulationKey::<$p>::from_expanded(
+                $dk.as_slice().try_into().expect("dk length"),
+            )
+            .expect("valid expanded dk");
+            let c = Ciphertext::<$p>::try_from($c.as_slice()).expect("ct length");
+            dk.decapsulate(&c).to_vec()
+        }};
+    }
+
+    let file: EncapDecapFile = serde_json::from_str(ENCAPDECAP_VECTORS).expect("parse encapDecap");
+    let (mut total, mut rejected) = (0, 0);
+    for group in &file.groups {
+        if group.function != "decapsulation" {
+            continue;
+        }
+        let param = MlKemParam::from_name(&group.param).expect("param");
+        for tc in &group.tests {
+            let dk = hex_decode(tc.dk.as_ref().expect("decap test must have dk"));
+            let c = hex_decode(tc.c.as_ref().expect("decap test must have c"));
+            let exp_k = hex_decode(tc.k.as_ref().expect("decap test must have k"));
+            let got = match param {
+                MlKemParam::Mlkem512 => decap!(MlKem512, dk, c),
+                MlKemParam::Mlkem768 => decap!(MlKem768, dk, c),
+                MlKemParam::Mlkem1024 => decap!(MlKem1024, dk, c),
+            };
+            assert_eq!(got, exp_k, "{} decap tc={} k byte-exact", param.name(), tc.tc_id);
+            total += 1;
+            if tc.reason.as_deref() == Some("modified ciphertext") {
+                rejected += 1;
+            }
+        }
+    }
+    assert_eq!(total, 9, "curated subset");
+    assert_eq!(rejected, 7, "implicit-rejection cases in the curated subset");
+}
+
 /// encapsulationKeyCheck: ek validity check. NIST 가 valid + invalid ek 모두 제공.
 /// 우리 `ek_from_bytes` 는 ml-kem upstream `EncapsulationKey::new` 위임 → 의미 검증.
 #[test]
