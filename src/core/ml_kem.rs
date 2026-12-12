@@ -436,6 +436,26 @@ mod tests {
         assert_ne!(ss_orig, ss_bad, "변조 ct → implicit rejection (다른 ss)");
     }
 
+    // Known answer for the implicit-rejection branch (FIPS 203 Algorithm 18): for a
+    // tampered ciphertext c' the output is K-bar = J(z ∥ c') = SHAKE256(z ∥ c', 32),
+    // z = seed[32..64]. The expected value was computed outside this crate with
+    // Python `hashlib.shake_256(z + c').digest(32)`. An inequality check alone would
+    // not notice a wrong z, a wrong input order, or a constant K-bar.
+    #[test]
+    fn fo_implicit_rejection_known_answer() {
+        const EXPECTED_K_BAR: [u8; 32] = [
+            0x62, 0x5c, 0x5a, 0xab, 0xa3, 0xab, 0x85, 0xcd, 0xa5, 0x50, 0x6f, 0x51, 0x16, 0xb7,
+            0x8f, 0xaf, 0x67, 0xef, 0x30, 0x7f, 0x1f, 0x3e, 0xf0, 0x54, 0x2f, 0xde, 0x85, 0x31,
+            0xf0, 0x98, 0x37, 0x62,
+        ];
+        let (dk, ek) = ml_kem768_keygen_from_seed(&KAT_SEED).unwrap();
+        let (mut ct, _) = ml_kem768_encap_from_message(&ek, &KAT_M).unwrap();
+        ct[0] ^= 0x01;
+        assert_eq!(ml_kem768_decap(&dk, &ct).unwrap().as_bytes(), &EXPECTED_K_BAR);
+        // Deterministic: the same tampered ciphertext gives the same K-bar again.
+        assert_eq!(ml_kem768_decap(&dk, &ct).unwrap().as_bytes(), &EXPECTED_K_BAR);
+    }
+
     #[test]
     fn pct_passes_consistent_pair() {
         let (dk, ek) = ml_kem768_keygen_from_seed(&KAT_SEED).unwrap();
